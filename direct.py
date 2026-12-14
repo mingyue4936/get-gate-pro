@@ -1734,7 +1734,11 @@ def collect_and_verify(
     # 2. 对所有 mihomo 通过的节点, 用出口 IP 走现有 purity.annotate + checker.classify_network + quality_score
     # 关键: 节点服务器 IP/域名和出口 IP 不同时一律以出口 IP 为准, 临时清空 host 防止服务器域名干扰纯净度判定!
     fill_mode = getattr(cfg, "direct_fill_mode", "pure" if cfg.direct_residential_only else "fill")
-    if cfg.residential_only:
+    # Allow an explicit direct-only override without relaxing the SSTP pool.
+    direct_override = os.getenv("DIRECT_RESIDENTIAL_ONLY", "").strip().lower()
+    if direct_override in ("0", "false", "no", "off"):
+        fill_mode = "fill"
+    elif cfg.residential_only:
         fill_mode = "pure"
 
     mihomo_ok = [
