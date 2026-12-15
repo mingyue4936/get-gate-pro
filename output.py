@@ -161,8 +161,7 @@ def select_pool_nodes(
         str(n.get("node_id", "")).startswith("dir:") for n in candidates
     )
     if direct_pool:
-        per_cc_cap = min(3, per_cc_cap)
-        total_cap = min(10, total_cap)
+        total_cap = min(20, total_cap)
     fill_cap = max(1, min(per_cc_cap, int(fill_per_country)))
 
     by_cc: dict[str, list[dict[str, Any]]] = {}
@@ -185,10 +184,11 @@ def select_pool_nodes(
     fill_queues: dict[str, list[dict[str, Any]]] = {}
 
     for cc, grp in by_cc.items():
+        region_cap = min(3, per_cc_cap) if direct_pool and cc not in ("TW", "HK") else per_cc_cap
         pure_nodes = [n for n in grp if n.get("is_pure")]
         if pure_nodes:
             pure_nodes.sort(key=_sticky_key)
-            picked_pure = pure_nodes[:per_cc_cap]
+            picked_pure = pure_nodes[:region_cap]
             for n in picked_pure:
                 n["is_fill"] = False
             pure_queues[cc] = picked_pure
@@ -201,7 +201,7 @@ def select_pool_nodes(
                 fill_eligible.append(n)
             if fill_eligible:
                 fill_eligible.sort(key=_sticky_key)
-                picked_fill = fill_eligible[:fill_cap]
+                picked_fill = fill_eligible[:min(fill_cap, region_cap)]
                 for n in picked_fill:
                     n["is_fill"] = True
                 fill_queues[cc] = picked_fill
@@ -242,9 +242,11 @@ def select_pool_nodes(
                 break
             r += 1
 
-    # Give each eligible direct region one seat before allocating extras.
+    # Reserve qualified TW/HK candidates first. Distribute remaining seats across regions.
     # Per-region queues already apply risk checks, sticky order and protocol rank.
     if direct_pool:
+        for pools in (pure_queues, fill_queues):
+            _add_round_robin({cc: pools[cc] for cc in ("TW", "HK") if cc in pools})
         _add_round_robin({cc: q[:1] for cc, q in pure_queues.items()})
         if mode == "fill":
             _add_round_robin({cc: q[:1] for cc, q in fill_queues.items()})
