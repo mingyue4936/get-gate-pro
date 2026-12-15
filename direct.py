@@ -1911,7 +1911,8 @@ def collect_and_verify(
     curated, sel_stats = output.select_pool_nodes(
         published_pool,
         max_per_country=cfg.max_nodes_per_country,
-        max_total=cfg.max_total_nodes,
+        # Keep at most ten qualified direct nodes, respecting lower limits.
+        max_total=min(10, cfg.max_total_nodes or 10),
         fill_mode=fill_mode,
         fill_per_country=cfg.pool_fill_per_country,
         max_fraud_fill=cfg.max_fraud_score,
