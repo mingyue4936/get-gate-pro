@@ -1,7 +1,8 @@
 name: VPN Gate Node Check
 
 on:
-  # 由外部定时任务按固定间隔通过 workflow_dispatch 准点触发 (彻底规避 GitHub 免费 schedule 队列拥堵丢单)
+  schedule:
+    - cron: '17 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -74,7 +75,7 @@ jobs:
           POOL_SAMPLE_CAP: ${{ vars.POOL_SAMPLE_CAP }}
           POOL_MAX_FRAUD: ${{ vars.POOL_MAX_FRAUD }}
           POOL_STICKY: ${{ vars.POOL_STICKY }}
-          POOL_DROP_FAILS: ${{ vars.POOL_DROP_FAILS }}
+          POOL_DROP_FAILS: "3"
           POOL_COUNTRY_FILL: ${{ vars.POOL_COUNTRY_FILL }}
           POOL_FILL_PER_COUNTRY: ${{ vars.POOL_FILL_PER_COUNTRY }}
           RESI_POOL_MAX_PER_COUNTRY: ${{ vars.RESI_POOL_MAX_PER_COUNTRY }}
