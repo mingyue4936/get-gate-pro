@@ -440,7 +440,8 @@ def record_resi_pool_outcome(
             rec["alive_hours"] = 0.0
 
     # 最近 window_hours (72h) 可用率 <50% (至少 2 次记录) 进黑名单 24h 并下线
-    if len(recent) >= 2 and ratio < 0.5:
+    protect_streak = was_published and drop_fails > 0 and rec.get("published") and not cert_error
+    if len(recent) >= 2 and ratio < 0.5 and not protect_streak:
         rec["published"] = False
         rec["consecutive_ok"] = 0
         rec["first_ok_ts"] = 0
