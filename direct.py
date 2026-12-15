@@ -1932,8 +1932,8 @@ def collect_and_verify(
     curated, sel_stats = output.select_pool_nodes(
         published_pool,
         max_per_country=cfg.max_nodes_per_country,
-        # Keep at most ten qualified direct nodes, respecting lower limits.
-        max_total=min(10, cfg.max_total_nodes or 10),
+        # Keep at most twenty qualified direct nodes, respecting lower limits.
+        max_total=min(20, cfg.max_total_nodes or 20),
         fill_mode=fill_mode,
         fill_per_country=cfg.pool_fill_per_country,
         max_fraud_fill=cfg.max_fraud_score,
@@ -1950,7 +1950,7 @@ def collect_and_verify(
         grouped[str(node.get("country_code") or "?").upper()].append(node)
     ordered_ccs = sorted(
         grouped.keys(),
-        key=lambda c: (output._country_rank(c, cfg.prefer_countries), -len(grouped[c]), c),
+        key=lambda c: (c not in ("TW", "HK"), output._country_rank(c, cfg.prefer_countries), -len(grouped[c]), c),
     )
 
     direct_lines: list[str] = []
