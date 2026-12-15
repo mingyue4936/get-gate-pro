@@ -82,8 +82,27 @@ def _country_rank(code: str, prefer_countries: list[str] | None = None) -> tuple
     return (1, _REGION_PRIORITY.get(cc, 50))
 
 
+def _direct_preference(node: dict[str, Any]) -> tuple[int, ...]:
+    """Rank direct links within similar reliability, risk and quality bands."""
+    if not str(node.get("node_id", "")).startswith("dir:"):
+        return ()
+    uptime = node.get("uptime_ratio")
+    if uptime is None:
+        uptime = node.get("direct_uptime_24")
+    fraud = purity.effective_fraud(node)
+    quality = node.get("quality")
+    proto = str(node.get("protocol") or "").lower()
+    return (
+        int(bool(node.get("grace_retained"))),
+        -int(uptime * 20) if isinstance(uptime, (float, int)) else 1,
+        int(fraud // 10) if isinstance(fraud, (float, int)) else 999,
+        -int(quality) if isinstance(quality, (float, int)) else 1,
+        {"anytls": 0, "vless": 2}.get(proto, 1),
+    )
+
+
 def pool_node_sort_key(node: dict[str, Any]) -> tuple[Any, ...]:
-    """代理池与直连节点排序键 (SSTP 不变):
+    """直连节点同等质量时 AnyTLS 优先，VLESS 备选。其他池排序不变。
     纯净节点在前 -> uptime_ratio 高 -> alive_hours 长 -> 欺诈分低 -> Q 高 -> 延迟低.
     """
     is_pure = 0 if node.get("is_pure") else 1
@@ -103,6 +122,7 @@ def pool_node_sort_key(node: dict[str, Any]) -> tuple[Any, ...]:
         lat = node.get("latency_ms")
     return (
         is_pure,
+        _direct_preference(node),
         -up_val,
         -alive_val,
         0 if has_fraud else 1,
@@ -200,7 +220,9 @@ def select_pool_nodes(
         r = 0
         while len(selected) < total_cap and filtered:
             added = False
-            for c in list(filtered.keys()):
+            # A stable sort keeps the original country order for equal ranks.
+            countries = [c for c, items in filtered.items() if r < len(items)]
+            for c in sorted(countries, key=lambda cc: _direct_preference(filtered[cc][r])):
                 q = filtered[c]
                 if r < len(q):
                     node = q[r]
