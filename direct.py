@@ -1696,6 +1696,25 @@ def collect_and_verify(
 
     candidates, skipped_proto = collect_direct_candidates(cfg, session)
 
+    # Recheck previously published entries omitted by rotating source samples.
+    seen_ids = {item["node_id"] for item in candidates}
+    for link in _decode_maybe_base64_links(previous_direct_text):
+        try:
+            proxy = link_to_clash(link)
+            if not proxy:
+                continue
+            nid = direct_node_id(proxy)
+            if nid in seen_ids or nid not in prev_meta_by_id or not history.get(nid, {}).get("published"):
+                continue
+            candidates.append({
+                "node_id": nid, "direct_source": prev_meta_by_id[nid].get("source") or "previous",
+                "protocol": direct_dedupe_key(proxy)[0], "transport": _proxy_transport(proxy),
+                "host": str(proxy["server"]), "port": int(proxy["port"]), "link": link, "proxy": proxy,
+            })
+            seen_ids.add(nid)
+        except (ValueError, KeyError, TypeError):
+            continue
+
     # 过滤 24h 黑名单内直连节点
     active: list[dict[str, Any]] = []
     blacklisted = 0
@@ -1847,6 +1866,8 @@ def collect_and_verify(
         qualified_by_id[item["node_id"]] = item
 
     all_checked_ids = {item["node_id"] for item in probed}
+    rejected_ids = {r["node_id"] for r in probed if r.get("success")} - set(qualified_by_id)
+    cert_errors = {r["node_id"] for r in probed if r.get("cert_error")}
     prev_active_ids = {
         nid for nid, rec in history.items() if rec.get("published") or int(rec.get("consecutive_ok") or 0) > 0
     }
@@ -1861,11 +1882,11 @@ def collect_and_verify(
             nid,
             ok=(node is not None),
             now=ts_now,
-            cert_error=False,
+            cert_error=nid in cert_errors,
             exit_ip=ex_ip,
             min_confirm_gap_sec=cfg.direct_min_confirm_gap_sec,
             window_hours=cfg.stability_window_hours,
-            drop_fails=cfg.pool_drop_fails,
+            drop_fails=1 if nid in rejected_ids else 3,
         )
         if node is not None:
             node["uptime_ratio"] = rec["uptime_ratio"]
@@ -1878,7 +1899,7 @@ def collect_and_verify(
             if rec.get("published"):
                 published_pool.append(node)
         elif rec.get("published") and nid in active_by_id and nid in prev_meta_by_id:
-            # 长寿直连老节点 (alive_hours >= 24) 单次失败宽限: 使用内存中本轮拉到的链接 + 上轮非敏感元数据暂留
+            # Retain for up to two consecutive connectivity failures.
             meta = dict(prev_meta_by_id[nid])
             cand = active_by_id[nid]
             grace_node = {
@@ -1975,10 +1996,8 @@ def collect_and_verify(
 
     if direct_lines:
         direct_text: str | None = encode_direct_subscription(direct_lines, encode_b64=cfg.direct_sub_b64)
-    elif previous_direct_text and previous_direct_text.strip():
-        log.info("本轮直连节点发布为 0, 保留上一次的 nodes-direct.txt (不清空)")
-        direct_text = _normalize_carryover_text(previous_direct_text, encode_b64=cfg.direct_sub_b64)
     else:
+        # Never restore an expired subscription after a completed probe.
         direct_text = None
 
     # 清理过期历史与控制 purity_cache 体积 (最多保留 600 个最近 IP)
