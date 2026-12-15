@@ -157,6 +157,12 @@ def select_pool_nodes(
     mode = "fill" if str(fill_mode or "pure").lower() == "fill" else "pure"
     per_cc_cap = max(1, int(max_per_country)) if max_per_country > 0 else 9999
     total_cap = max(1, int(max_total)) if max_total > 0 else 9999
+    direct_pool = bool(candidates) and all(
+        str(n.get("node_id", "")).startswith("dir:") for n in candidates
+    )
+    if direct_pool:
+        per_cc_cap = min(3, per_cc_cap)
+        total_cap = min(10, total_cap)
     fill_cap = max(1, min(per_cc_cap, int(fill_per_country)))
 
     by_cc: dict[str, list[dict[str, Any]]] = {}
@@ -235,6 +241,13 @@ def select_pool_nodes(
             if not added:
                 break
             r += 1
+
+    # Give each eligible direct region one seat before allocating extras.
+    # Per-region queues already apply risk checks, sticky order and protocol rank.
+    if direct_pool:
+        _add_round_robin({cc: q[:1] for cc, q in pure_queues.items()})
+        if mode == "fill":
+            _add_round_robin({cc: q[:1] for cc, q in fill_queues.items()})
 
     # 1. 纯净节点优先占满 (sticky=True 时老纯净节点不被新纯净节点挤掉, 但新纯净节点永远优先于老 fill 节点)
     if sticky:
