@@ -1723,7 +1723,6 @@ def collect_and_verify(
             blacklisted += 1
             continue
         active.append(c)
-    active_by_id = {c["node_id"]: c for c in active}
 
     if not active:
         log.info("直连节点候选为 0 (跳过黑名单=%d), 保留上次 nodes-direct.txt", blacklisted)
@@ -1866,7 +1865,6 @@ def collect_and_verify(
         qualified_by_id[item["node_id"]] = item
 
     all_checked_ids = {item["node_id"] for item in probed}
-    rejected_ids = {r["node_id"] for r in probed if r.get("success")} - set(qualified_by_id)
     cert_errors = {r["node_id"] for r in probed if r.get("cert_error")}
     prev_active_ids = {
         nid for nid, rec in history.items() if rec.get("published") or int(rec.get("consecutive_ok") or 0) > 0
@@ -1886,7 +1884,7 @@ def collect_and_verify(
             exit_ip=ex_ip,
             min_confirm_gap_sec=cfg.direct_min_confirm_gap_sec,
             window_hours=cfg.stability_window_hours,
-            drop_fails=1 if nid in rejected_ids else 3,
+            drop_fails=1,
         )
         if node is not None:
             node["uptime_ratio"] = rec["uptime_ratio"]
@@ -1896,37 +1894,11 @@ def collect_and_verify(
             node["stability_score"] = int(round(float(rec["uptime_ratio"]) * 100.0))
             node["was_published"] = bool(rec.get("was_published"))
             source_uptimes[str(node.get("direct_source") or "?")].append(float(rec["uptime_ratio"]))
-            if rec.get("published"):
+            recent = rec.get("recent") or []
+            if (rec.get("published") and len(recent) >= 2
+                    and all(entry[1] for entry in recent[-2:])
+                    and rec["uptime_ratio"] >= 0.80):
                 published_pool.append(node)
-        elif rec.get("published") and nid in active_by_id and nid in prev_meta_by_id:
-            # Retain for up to two consecutive connectivity failures.
-            meta = dict(prev_meta_by_id[nid])
-            cand = active_by_id[nid]
-            grace_node = {
-                **cand,
-                "country_code": meta.get("exit_country", "?"),
-                "country": output.COUNTRY_ZH.get(str(meta.get("exit_country") or "?"), str(meta.get("exit_country") or "未知")),
-                "residential": meta.get("residential", "unknown"),
-                "is_pure": bool(meta.get("is_pure")),
-                "flags_checked": bool(meta.get("flags_checked")),
-                "ipapi_flags": dict(meta.get("ipapi_flags") or {}),
-                "purity": {"fraud": meta.get("fraud"), "purity": (100 - meta["fraud"]) if isinstance(meta.get("fraud"), (int, float)) else None},
-                "quality": meta.get("quality"),
-                "latency_ms": meta.get("latency_ms"),
-                "exit": {
-                    "ip": meta.get("exit_ip"),
-                    "asn": meta.get("asn"),
-                    "org": meta.get("org"),
-                    "country_code": meta.get("exit_country"),
-                },
-                "exit_rdns": meta.get("rdns"),
-                "uptime_ratio": rec["uptime_ratio"],
-                "alive_hours": rec["alive_hours"],
-                "direct_uptime_24": rec["uptime_ratio"],
-                "was_published": True,
-                "grace_retained": True,
-            }
-            published_pool.append(grace_node)
 
     # 5. 第 3 节统一筛选: 纯净优先 + POOL_STICKY 老节点防挤占 + POOL_COUNTRY_FILL + 独立上限
     curated, sel_stats = output.select_pool_nodes(
@@ -1938,7 +1910,7 @@ def collect_and_verify(
         fill_per_country=cfg.pool_fill_per_country,
         max_fraud_fill=cfg.max_fraud_score,
         sticky=cfg.pool_sticky,
-        prefer_countries=cfg.prefer_countries,
+        prefer_countries=["TW", "HK", "JP", "SG", *(cfg.prefer_countries or [])],
     )
 
     # 6. 复用 output.format_node_label 接着 nodes.txt 的 (country_code, kind) 计数连续编号

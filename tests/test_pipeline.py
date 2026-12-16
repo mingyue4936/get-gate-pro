@@ -1672,11 +1672,11 @@ def test_direct_pipeline_exit_ip_rules_caps_carryover_and_invariance(monkeypatch
     )[1]["label"]
     assert sec2["nodes"][0]["label"] == expected_from_entries
 
-    # 第 3 轮: 所有节点失败 -> 失败 1 次即下线 (published=0), 但保留上次 nodes-direct.txt 不清空!
+    # 第 3 轮: 所有节点失败 -> 失败 1 次即下线 (published=0), 不重新发布已失效的订阅
     monkeypatch.setattr(direct, "probe_via_mihomo", lambda mbin, items, **kw: [dict(x, success=False, exit=None) for x in items])
     txt3, sec3, st3 = direct.collect_and_verify(cfg_on, checker.make_session(2), st2, txt2, {("TW", "residential"): 1}, now=t0 + 7200)
     assert sec3["stats"]["published"] == 0
-    assert txt3 == txt2  # 原样保留上次 Base64 文件!
+    assert txt3 is None
 
     # 3. 开关开/关时 nodes.txt / nodes-lite.txt / clash.yaml 逐字节一致!
     sstp_sample = [

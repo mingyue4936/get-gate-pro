@@ -247,6 +247,8 @@ def select_pool_nodes(
     if direct_pool:
         for pools in (pure_queues, fill_queues):
             _add_round_robin({cc: pools[cc] for cc in ("TW", "HK") if cc in pools})
+        for pools in (pure_queues, fill_queues):
+            _add_round_robin({cc: pools[cc] for cc in ("JP", "SG") if cc in pools})
         _add_round_robin({cc: q[:1] for cc, q in pure_queues.items()})
         if mode == "fill":
             _add_round_robin({cc: q[:1] for cc, q in fill_queues.items()})
