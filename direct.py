@@ -757,9 +757,13 @@ _LOCAL_FAILURES = {
 }
 
 
-def _failed_locally(proxy):
+def _endpoint_tag(proxy):
     endpoint = f"{proxy['server']}:{proxy['port']}".lower()
-    return hashlib.sha256(endpoint.encode()).hexdigest()[:20] in _LOCAL_FAILURES
+    return hashlib.sha256(endpoint.encode()).hexdigest()[:20]
+
+
+def _failed_locally(proxy):
+    return _endpoint_tag(proxy) in _LOCAL_FAILURES
 
 
 def direct_node_id(proxy: dict[str, Any]) -> str:
@@ -1686,6 +1690,71 @@ def _round_robin_by_country(items: list[dict[str, Any]], prefer_countries: list[
     return out
 
 
+# Additive, native Mihomo provider. The local profile has three independent
+# saved endpoints from the user's 17 Dec test, leaving 17 slots for updates.
+_WIFI_SAVED = {"fd1d9282b156c3f63870", "bf03a75ce8841c6ad201", "1c62e0cb12bfe12d81a8"}
+_WIFI_TIMEOUTS = {
+    "6d4e27fbfc3b57ab5ecb", "a95793833db162f7549e", "41ab08ad325c57456f7e",
+    "35db0331987c62b33b62", "309e800d516fc31a552c", "10186cb6cc7bb2de4d70",
+    "a73c7f812370868cf27f", "68ebda80e48395c4b390", "d26b8f4f24d2bcf38473",
+    "ecb911e0359545923934", "852da382671be4815408", "ef8ab090a1b58bd0f997",
+    "4f67638605cd77022da4", "cd1a136f6e0546fe8589", "4443519ad4959e39dd8c",
+}
+
+
+def _wifi_candidates(pool, limit=17):
+    """Only already qualified entries. Leave the final latency test to the client."""
+    region = {"TW", "HK", "JP", "SG", "KR"}
+    def rank(n):
+        return (
+            n["country_code"] not in region,
+            not n.get("is_pure"),
+            n.get("protocol") not in ("anytls", "https", "trojan"),
+            -min(8, int(n.get("samples_72h") or 0)),
+            output.pool_node_sort_key(n),
+        )
+    chosen = []
+    seen = _WIFI_SAVED | _WIFI_TIMEOUTS | _LOCAL_FAILURES
+    counts = Counter()
+    for node in sorted(pool, key=rank):
+        if len(chosen) >= limit:
+            break
+        cc = node["country_code"]
+        if cc in ("CN", "T1", "?") or counts[cc] >= (5 if cc in region else 2):
+            continue
+        # Reparse from the allowed schemes, never propagate arbitrary YAML.
+        proxy = link_to_clash(node.get("link", ""))
+        if not proxy or proxy["type"] == "socks5" or (
+            proxy["type"] in ("http", "vless") and not proxy.get("tls")
+        ):
+            continue
+        key = _endpoint_tag(proxy)
+        if key in seen:
+            continue
+        seen.add(key)
+        counts[cc] += 1
+        proxy.pop("skip-cert-verify", None)
+        country = output.COUNTRY_ZH.get(cc, cc)
+        proxy["name"] = f"{country} · {proxy['type']} · {key[:8]}"
+        chosen.append(proxy)
+    return chosen
+
+
+def _write_wifi_provider(cfg, pool):
+    # Never put proxy credentials in the repository, data.json, or the site root.
+    if not cfg.secret_key:
+        return
+    candidates = _wifi_candidates(pool, min(17, cfg.max_total_nodes or 17))
+    if not candidates:
+        log.warning("WiFi provider: no qualified replacements; keep the client cache")
+        return
+    out = output.output_dir(cfg)
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, "nodes-wifi.yaml"), "w", encoding="utf-8") as f:
+        yaml.safe_dump({"proxies": candidates}, f, allow_unicode=True, sort_keys=False)
+    log.info("WiFi provider: %d candidates for client testing", len(candidates))
+
+
 def collect_and_verify(
     cfg: Config,
     session: requests.Session,
@@ -1925,6 +1994,11 @@ def collect_and_verify(
                     and all(entry[1] for entry in recent[-2:])
                     and rec["uptime_ratio"] >= 0.80):
                 published_pool.append(node)
+
+    try:
+        _write_wifi_provider(cfg, published_pool)
+    except (ValueError, TypeError, KeyError, OSError, yaml.YAMLError) as exc:
+        log.warning("WiFi provider skipped (%s)", type(exc).__name__)
 
     # 5. 第 3 节统一筛选: 纯净优先 + POOL_STICKY 老节点防挤占 + POOL_COUNTRY_FILL + 独立上限
     curated, sel_stats = output.select_pool_nodes(
