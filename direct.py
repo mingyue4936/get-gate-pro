@@ -1285,7 +1285,7 @@ def build_mihomo_config(items: list[dict[str, Any]], *, base_port: int = 20000) 
         pname = f"p{idx}"
         pdict = dict(item["proxy"])
         pdict["name"] = pname
-        pdict["skip-cert-verify"] = True
+        pdict.setdefault("skip-cert-verify", False)
         proxies.append(pdict)
         listeners.append(
             {
@@ -1702,19 +1702,48 @@ _WIFI_TIMEOUTS = {
 }
 
 
+# Only applies to this additional provider, not the original subscription.
+_WIFI_ERRORS = {
+    "0cd611254bacc6915572",
+    "c1c4e2bc0650736673d2",
+    "afeece7047d32aeaa3bb",
+    "327d1a17f938851eb8b0",
+    "5596ee6ef0917d1e0590",
+    "044b2ab6f2bd05ecdbf7",
+    "7320912eae2526b47d67",
+    "f5386b754165d6da60d7",
+    "21a1409c495e53f6ad5e",
+    "a8b44a811d6eda1d1668",
+    "64f675a9edf60ed9c673",
+    "c9bf0e2cdd395a6bd600",
+    "db96b49895c86e55ac82",
+    "5f213fb1fb2715ee39e7",
+    "4224b3cdc964689cae0e",
+    "088610bab56b7bd1fe49",
+}
+_WIFI_FAVORITE = "ca555df92bec4d7847f17f374a0484aeddf2351937f4178f5e08ae1c9a394924"
+_WIFI_TEST = "https://www.gstatic.com/generate_204"
+
+
+def _is_favorite(proxy):
+    return hashlib.sha256(json.dumps(proxy, sort_keys=True).encode()).hexdigest() == _WIFI_FAVORITE
+
+
 def _wifi_candidates(pool, limit=17):
     """Only already qualified entries. Leave the final latency test to the client."""
     region = {"TW", "HK", "JP", "SG", "KR"}
     def rank(n):
         return (
+            n.get("protocol") != "https",
             n["country_code"] not in region,
+            n.get("port") != 443,
             not n.get("is_pure"),
             n.get("protocol") not in ("anytls", "https", "trojan"),
             -min(8, int(n.get("samples_72h") or 0)),
             output.pool_node_sort_key(n),
         )
     chosen = []
-    seen = _WIFI_SAVED | _WIFI_TIMEOUTS | _LOCAL_FAILURES
+    seen = _WIFI_SAVED | _WIFI_TIMEOUTS | _LOCAL_FAILURES | _WIFI_ERRORS
     counts = Counter()
     for node in sorted(pool, key=rank):
         if len(chosen) >= limit:
@@ -1740,19 +1769,97 @@ def _wifi_candidates(pool, limit=17):
     return chosen
 
 
-def _write_wifi_provider(cfg, pool):
-    # Never put proxy credentials in the repository, data.json, or the site root.
+def _wifi_favorite(cfg):
+    """Recover only the exact previously working JP configuration, never arbitrary YAML."""
+    if not cfg.previous_direct_url.startswith("https://"):
+        return None
+    url = cfg.previous_direct_url.rsplit("/", 1)[0] + "/nodes-wifi.yaml"
+    raw = state.fetch_previous_text(url, min(12, cfg.http_timeout))
+    if not raw or len(raw) > 131072:
+        return None
+    try:
+        doc = yaml.safe_load(raw)
+        for proxy in doc.get("proxies", []):
+            if isinstance(proxy, dict) and _is_favorite(proxy):
+                return proxy
+    except (AttributeError, TypeError, ValueError, yaml.YAMLError):
+        pass
+    return None
+
+
+def _wifi_head(port):
+    """A successful proxy handshake alone is not enough. Require the same HTTPS 204 as Clash."""
+    try:
+        result = subprocess.run(
+            ["curl", "-q", "-s", "-I", "--max-time", "4", "--noproxy", "",
+             "--socks5-hostname", f"127.0.0.1:{port}", "--output", os.devnull,
+             "--write-out", "%{http_code}", _WIFI_TEST],
+            capture_output=True, text=True, timeout=6, check=False,
+        )
+        return result.returncode == 0 and result.stdout.strip() == "204"
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _wifi_recheck(binary, proxies):
+    if not proxies or not shutil.which("curl"):
+        return []
+    items = [{"proxy": dict(p, **{"skip-cert-verify": False}), "original": p} for p in proxies]
+    start = _find_free_port_range(len(items))
+    with tempfile.TemporaryDirectory(prefix="wifi_check_") as work:
+        valid, path, _ = validate_and_prune_config(binary, items, work, base_port=start)
+        if not valid:
+            return []
+        proc = subprocess.Popen([binary, "-d", work, "-f", path],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            ports = list(range(start, start + len(valid)))
+            if not _wait_for_ports(ports, proc):
+                return []
+            with ThreadPoolExecutor(max_workers=8) as workers:
+                for rnd in range(2):
+                    ok = list(workers.map(_wifi_head, ports))
+                    ports = [p for p, passed in zip(ports, ok) if passed]
+                    log.info("WiFi HTTPS 204 round %d: %d/%d", rnd + 1, len(ports), len(valid))
+                    if not ports:
+                        return []
+                    if rnd == 0:
+                        time.sleep(2)
+            return [valid[p - start]["original"] for p in ports]
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+def _write_wifi_provider(cfg, pool, binary):
     if not cfg.secret_key:
         return
-    candidates = _wifi_candidates(pool, min(17, cfg.max_total_nodes or 17))
-    if not candidates:
+    limit = min(17, cfg.max_total_nodes or 17)
+    candidates = _wifi_candidates(pool, 40)
+    favorite = next((p for p in candidates if _is_favorite(p)), None) or _wifi_favorite(cfg)
+    if favorite:
+        candidates = [favorite] + [p for p in candidates if _endpoint_tag(p) != _endpoint_tag(favorite)]
+    passed = _wifi_recheck(binary, candidates)
+    # Keep the local favorite available to the client's own health check even
+    # when a remote check fails. Never describe that exception as a passed test.
+    keep = [favorite] if favorite else []
+    for p in passed:
+        if p != favorite and len(keep) < limit:
+            keep.append(p)
+    if not keep:
         log.warning("WiFi provider: no qualified replacements; keep the client cache")
         return
     out = output.output_dir(cfg)
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "nodes-wifi.yaml"), "w", encoding="utf-8") as f:
-        yaml.safe_dump({"proxies": candidates}, f, allow_unicode=True, sort_keys=False)
-    log.info("WiFi provider: %d candidates for client testing", len(candidates))
+        yaml.safe_dump({"proxies": keep}, f, allow_unicode=True, sort_keys=False)
+    log.info("WiFi provider: published=%d verified=%d favorite=%s", len(keep),
+             sum(p in passed for p in keep),
+             "absent" if favorite is None else "verified" if favorite in passed else "local-only")
 
 
 def collect_and_verify(
@@ -1996,8 +2103,8 @@ def collect_and_verify(
                 published_pool.append(node)
 
     try:
-        _write_wifi_provider(cfg, published_pool)
-    except (ValueError, TypeError, KeyError, OSError, yaml.YAMLError) as exc:
+        _write_wifi_provider(cfg, published_pool, mihomo_bin)
+    except (ValueError, TypeError, KeyError, OSError, yaml.YAMLError, subprocess.SubprocessError) as exc:
         log.warning("WiFi provider skipped (%s)", type(exc).__name__)
 
     # 5. 第 3 节统一筛选: 纯净优先 + POOL_STICKY 老节点防挤占 + POOL_COUNTRY_FILL + 独立上限
@@ -2154,3 +2261,4 @@ def collect_and_verify(
         "purity_cache": prev_purity_cache,
         "last_meta": next_last_meta,
     }
+
