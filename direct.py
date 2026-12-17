@@ -736,6 +736,32 @@ def direct_dedupe_key(proxy: dict[str, Any]) -> tuple[str, str, int, str]:
     return (proto, server, port, cred)
 
 
+# Endpoints that failed the user's local test on 2026-12-17.
+_LOCAL_FAILURES = {
+    "456803dcc39b36e1e1a0",
+    "346944ffb950e071bf63",
+    "279cc1946510fac2d3a8",
+    "d077e4aec61242b98914",
+    "97f405e3412cb00c5484",
+    "f584fb2d2c2bcbf8065e",
+    "8d523bb3e88bfc6705b5",
+    "7cf937211ce7e7c1d0ef",
+    "6773e35f86e6a5dd659f",
+    "30aa4f118fe38e37a5b5",
+    "a44bfb0ffebb9ac91137",
+    "8898c42429e04e771061",
+    "b22e8cb8ea07390593ac",
+    "c109e45c4cf3404136c9",
+    "5f4c026e5c38c0ffc4df",
+    "cbffc013a3b061664ef1",
+}
+
+
+def _failed_locally(proxy):
+    endpoint = f"{proxy['server']}:{proxy['port']}".lower()
+    return hashlib.sha256(endpoint.encode()).hexdigest()[:20] in _LOCAL_FAILURES
+
+
 def direct_node_id(proxy: dict[str, Any]) -> str:
     proto, server, port, cred = direct_dedupe_key(proxy)
     digest = hashlib.sha256(f"{proto}|{server}|{port}|{cred}".encode("utf-8")).hexdigest()[:16]
@@ -1719,7 +1745,7 @@ def collect_and_verify(
     active: list[dict[str, Any]] = []
     blacklisted = 0
     for c in candidates:
-        if state.is_resi_pool_blacklisted(history.get(c["node_id"]), ts_now):
+        if _failed_locally(c["proxy"]) or state.is_resi_pool_blacklisted(history.get(c["node_id"]), ts_now):
             blacklisted += 1
             continue
         active.append(c)
